@@ -1,0 +1,199 @@
+*throughline.txt*  Fade the code that has nothing to do with the value under the cursor
+
+==============================================================================
+CONTENTS                                                *throughline-contents*
+
+  Introduction .......................... |throughline|
+  Setup ................................. |throughline-setup|
+  Commands and keys ..................... |throughline-commands|
+  Options ............................... |throughline-options|
+  What fades ............................ |throughline-fading|
+  When it can't tell .................... |throughline-limits|
+  Highlights ............................ |throughline-highlights|
+  Lua API ............................... |throughline-api|
+  Adding a language ..................... |throughline-rules|
+  Health ................................ |throughline-health|
+
+==============================================================================
+INTRODUCTION                                                     *throughline*
+
+Focus mode fades the parts of a function that neither feed the value under the
+cursor nor are fed by it, so the code that matters to that value stands out.
+Rest the cursor on a variable to read its flow.
+
+It reads the Treesitter tree of the function around the cursor and needs no
+language server. Lua, PHP, C#, C, C++, JavaScript, TypeScript and TSX, and the
+scripts inside Svelte, HTML and PHP files.
+
+Requires Neovim 0.13+ and a Treesitter parser for each language you want it
+in. A buffer without its parser is left as it is.
+
+==============================================================================
+SETUP                                                      *throughline-setup*
+
+There is nothing to call: it is on once installed. With `lazy.nvim`: >lua
+
+  { "justbarnt/throughline.nvim", lazy = false }
+<
+With `vim.pack`: >lua
+
+  vim.pack.add({ "https://github.com/justbarnt/throughline.nvim" })
+<
+It loads its Lua modules only when a buffer is first entered or the cursor
+first moves, so `lazy = false` costs little.
+
+==============================================================================
+COMMANDS AND KEYS                                       *throughline-commands*
+
+                                                                *:Throughline*
+:Throughline [on|off|toggle]
+			Turn focus mode on or off in every buffer. Without an
+			argument it toggles. A notification says which.
+
+                                              *<Plug>(ThroughlineToggle)*
+<Plug>(ThroughlineToggle)
+			The same as `:Throughline toggle`. No key is mapped by
+			default: >lua
+
+  vim.keymap.set("n", "<leader>uf", "<Plug>(ThroughlineToggle)",
+    { desc = "Toggle: Focus Mode" })
+<
+==============================================================================
+OPTIONS                                                  *throughline-options*
+
+Set `vim.g.throughline` to a table, at any time. Every key is optional: >lua
+
+  vim.g.throughline = { enabled = true, delay = 100, alpha = 0.4 }
+<
+enabled		boolean, default `true`. Whether focus mode starts on.
+		`:Throughline` overrides it for the session.
+delay		integer, default `100`. How long the cursor rests before the
+		fading is recomputed, in ms. A timer of its own:
+		'updatetime' stays as it is.
+alpha		number from 0 to 1, default `0.4`. How much of the text colour
+		faded text keeps, blended toward the background. A change
+		applies at the next `:colorscheme`, or now with: >lua
+
+  require("throughline.focus").set_highlight()
+<
+==============================================================================
+WHAT FADES                                                *throughline-fading*
+
+The function around the cursor is split into units: each parameter, each
+statement, and the header of each loop or `if` on its own, so a header can
+fade while its body stays. A unit stays bright when the value under the cursor
+flows to it or from it. Every other unit fades, as an exact range, not a whole
+line. The places where the variable appears are highlighted.
+
+With the cursor on each name of this function in turn: >lua
+
+  local function union(set, other)
+    local orig_len = #set
+    for _, el in ipairs(other) do
+      table.insert(set, el)
+    end
+    return orig_len ~= #set
+  end
+<
+	Cursor on			Fades ~
+	`set`, the parameter		`other`, the `for` line and its `end`
+	`other`, the parameter		`set`, `local orig_len = #set`
+	`orig_len`, in its `local`	`other`, the loop
+	`#set`, in the `return`		`local orig_len = #set`
+
+Flow runs through other variables: `other` reaches the `return` through `el`
+and `set`. It runs both ways. And order counts: on the last `#set`,
+`local orig_len = #set` fades, since it read `set` before the loop changed it.
+
+Statements inside an `if` or a loop count as fed by its condition. Nothing
+fades outside a function, on a word that isn't a variable (a keyword, a field
+name, a string), or on the function's own name. The fading clears in insert
+mode and when you leave the buffer.
+
+The analysis never leaves the function around the cursor, so a value passed to
+another function is followed only to the call.
+
+==============================================================================
+WHEN IT CAN'T TELL                                        *throughline-limits*
+
+It keeps code bright when it can't rule a flow out, since hiding a real flow
+is worse than showing an extra line:
+
+- A call may change the objects passed to it, and the object a method is
+  called on, unless the call is known not to (`print`, `string.format`,
+  `Contains`, `Math.*`, `includes`, `size` and the like, per language).
+- A closure that assigns an outer variable may run at any call in the
+  function, so every call counts as maybe changing that variable.
+- After a `goto`, program order is unknown: every write of a variable reaches
+  every read of it.
+- Fields aren't values of their own in Lua: `t.k` counts as `t`.
+
+C++ is the one language that also reads a language server: when clangd has
+highlighted the buffer, its semantic tokens say which arguments a call can
+change. Without them the rules guess, as above.
+
+==============================================================================
+HIGHLIGHTS                                            *throughline-highlights*
+
+ThroughlineDim		the faded code. Blended from `Normal` with `alpha`; with
+			no colours in `Normal`, linked to `Comment`. Set your own
+			and it is kept.
+ThroughlineCursor	the variable under the cursor. Linked to
+			|hl-LspReferenceText|.
+
+==============================================================================
+LUA API                                                      *throughline-api*
+
+`require("throughline")` is the analysis. It draws nothing, so another plugin
+can ask it what feeds a value. Rows and columns are 0-based; a range is
+`{ start_row, start_col, end_row, end_col }`, the end column exclusive.
+
+analyze({buf}, {row}, {col})                           *throughline.analyze()*
+	Analyzes the function around the position, in the innermost language
+	there. Returns `nil` when there is nothing to focus or no parser, else
+	`{ faded = range[], occurrences = range[] }`.
+
+analyze_tree({root}, {source}, {row}, {col}, {lang})  *throughline.analyze_tree()*
+	The same from a tree you parsed, of a buffer or a string. {lang} is its
+	Treesitter language, "lua" when nil.
+
+supports({buf})                                       *throughline.supports()*
+	Whether the buffer's filetype has rules.
+
+rules({lang})                                            *throughline.rules()*
+	The rules of a Treesitter language, or `nil`.
+
+languages()                                          *throughline.languages()*
+	The Treesitter languages with rules, sorted.
+
+register({lang}, {rules}, {opts})                     *throughline.register()*
+	See |throughline-rules|.
+
+==============================================================================
+ADDING A LANGUAGE                                          *throughline-rules*
+
+>lua
+  require("throughline").register("go", rules, { filetypes = { "go" } })
+<
+{lang} is the Treesitter language; {opts}.filetypes are the filetypes focus
+mode then runs in, {lang} itself when not given. A language that has rules is
+replaced. {rules} is a `throughline.Rules` table:
+
+functions	set of node types that are functions; the analysis covers the
+		smallest one around the cursor
+methods		builder methods for the language
+variable(node)	the variable node at the cursor, or `nil` when it isn't on one
+entry(b, fn)	the program of the function's parameters and implicit names
+body(b, fn)	the program of its body
+
+The builder `b` and the program items are in `lua/throughline/core.lua`;
+`lua/throughline/lang/lua.lua` is the shortest example. They are the plugin's
+own internals and may change between versions before 1.0.
+
+==============================================================================
+HEALTH                                                    *throughline-health*
+
+`:checkhealth throughline` checks the Neovim version and `vim.g.throughline`,
+and lists each language with rules as having a parser or not.
+
+ vim:tw=78:ts=8:ft=help:norl:
